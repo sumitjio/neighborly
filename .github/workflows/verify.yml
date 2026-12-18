@@ -1,0 +1,47 @@
+name: Verify Neighborly
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.8'
+          channel: stable
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check member app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build web --dart-define-from-file=config/emulator.json
+      - name: Check administration app
+        working-directory: admin
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build web --dart-define-from-file=config/emulator.json
+      - name: Check functions and security rules
+        run: |
+          npm --prefix functions ci
+          npm --prefix functions test
+          npx --yes firebase-tools@15.7.0 emulators:exec --project demo-neighborly --only auth,firestore,storage,functions "node scripts/verify_emulators.mjs && node scripts/test_demo_emulators.mjs"

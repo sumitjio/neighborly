@@ -1,0 +1,35 @@
+{
+    "name": "Neighborly Administration",
+    "short_name": "Neighborly Administration",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#4943bd",
+    "theme_color": "#4943bd",
+    "description": "Administration and moderation for Neighborly communities.",
+    "orientation": "portrait-primary",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}

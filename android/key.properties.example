@@ -1,0 +1,4 @@
+storeFile=/absolute/path/to/neighborly-upload-keystore.jks
+storePassword=
+keyPassword=
+keyAlias=upload

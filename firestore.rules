@@ -1,0 +1,579 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function verified() {
+      return request.auth != null && request.auth.token.email_verified == true
+        && !exists(/databases/$(database)/documents/account_restrictions/$(request.auth.uid));
+    }
+
+    function verifiedOwner(uid) {
+      return verified() && request.auth.uid == uid;
+    }
+
+    function validProfile(uid) {
+      let data = request.resource.data;
+      return data.keys().hasAll(['displayName', 'bio', 'avatarPath', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['displayName', 'bio', 'avatarPath', 'createdAt', 'updatedAt'])
+        && data.displayName is string && data.displayName.size() >= 2
+        && data.displayName.size() <= 50 && data.displayName.matches('.*[^ ].*')
+        && data.bio is string && data.bio.size() <= 240
+        && (data.avatarPath == null || (data.avatarPath is string
+          && data.avatarPath.matches('avatars/' + uid + '/[0-9a-f-]{36}[.]jpg')))
+        && data.createdAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function schema(data, fields) {
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields);
+    }
+
+    function communityPath(id) {
+      return /databases/$(database)/documents/communities/$(id);
+    }
+
+    function memberPath(id, uid) {
+      return /databases/$(database)/documents/communities/$(id)/members/$(uid);
+    }
+
+    function joinRequestPath(id, uid) {
+      return /databases/$(database)/documents/community_membership_requests/$(id + '_' + uid);
+    }
+
+    function profilePath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function isMember(id) {
+      return verified() && exists(memberPath(id, request.auth.uid));
+    }
+
+    function canReview(id) {
+      return isMember(id)
+        && get(memberPath(id, request.auth.uid)).data.role in ['owner', 'admin'];
+    }
+
+    function validCommunity(id) {
+      let data = request.resource.data;
+      return schema(data, ['name', 'area', 'areaKey', 'description', 'ownerId', 'access', 'createdAt'])
+        && id.matches('[A-Za-z0-9]{20}')
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 80
+        && data.area is string && data.area.size() >= 2 && data.area.size() <= 80
+        && data.areaKey is string && data.areaKey.size() >= 2 && data.areaKey.size() <= 160
+        && data.description is string && data.description.size() <= 400
+        && data.ownerId == request.auth.uid && data.access in ['open', 'approval']
+        && data.createdAt == request.time
+        && getAfter(memberPath(id, request.auth.uid)).data.role == 'owner';
+    }
+
+    function validMember(id, uid) {
+      let data = request.resource.data;
+      return schema(data, ['communityId', 'uid', 'displayName', 'role', 'joinedAt'])
+        && data.communityId == id && data.uid == uid
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 50
+        && data.role in ['owner', 'admin', 'member'] && data.joinedAt == request.time;
+    }
+
+    function founder(id, uid) {
+      return verifiedOwner(uid) && request.resource.data.role == 'owner'
+        && !exists(communityPath(id))
+        && getAfter(communityPath(id)).data.ownerId == uid
+        && request.resource.data.displayName == get(profilePath(uid)).data.displayName;
+    }
+
+    function openCommunityJoin(id, uid) {
+      return verifiedOwner(uid) && request.resource.data.role == 'member'
+        && get(communityPath(id)).data.access == 'open'
+        && request.resource.data.displayName == get(profilePath(uid)).data.displayName;
+    }
+
+    function approvedJoin(id, uid) {
+      let membership = joinRequestPath(id, uid);
+      return canReview(id) && request.resource.data.role == 'member'
+        && get(membership).data.status == 'pending'
+        && getAfter(membership).data.status == 'approved'
+        && getAfter(membership).data.reviewedBy == request.auth.uid
+        && request.resource.data.displayName == get(membership).data.displayName;
+    }
+
+    function validMembershipRequest(requestId) {
+      let data = request.resource.data;
+      return schema(data, ['communityId', 'uid', 'displayName', 'status', 'submittedAt'])
+        && data.communityId is string && data.communityId.matches('[A-Za-z0-9]{20}')
+        && requestId == data.communityId + '_' + request.auth.uid
+        && data.uid == request.auth.uid && data.status == 'pending'
+        && data.submittedAt == request.time
+        && !exists(memberPath(data.communityId, data.uid))
+        && get(communityPath(data.communityId)).data.access == 'approval'
+        && data.displayName == get(profilePath(data.uid)).data.displayName;
+    }
+
+    function reviewedRequest() {
+      let old = resource.data;
+      let data = request.resource.data;
+      return canReview(old.communityId) && old.status == 'pending'
+        && data.diff(old).affectedKeys().hasOnly(['status', 'reviewedAt', 'reviewedBy'])
+        && data.reviewedBy == request.auth.uid && data.reviewedAt == request.time
+        && (data.status == 'approved'
+          ? getAfter(memberPath(old.communityId, old.uid)).data.role == 'member'
+            && !exists(memberPath(old.communityId, old.uid))
+          : data.status == 'rejected' && !existsAfter(memberPath(old.communityId, old.uid)));
+    }
+
+    match /users/{uid} {
+      allow get: if verifiedOwner(uid);
+      allow create: if verifiedOwner(uid) && validProfile(uid)
+        && request.resource.data.createdAt == request.time;
+      allow update: if verifiedOwner(uid) && validProfile(uid)
+        && request.resource.data.createdAt == resource.data.createdAt;
+    }
+
+    match /communities/{id} {
+      // The directory contains discoverable descriptions. Member data is private.
+      allow get: if verified();
+      allow list: if verified() && request.query.limit <= 40;
+      allow create: if verified() && validCommunity(id);
+      match /members/{uid} {
+        allow get: if verifiedOwner(uid) || isMember(id);
+        allow list: if isMember(id) && request.query.limit <= 100;
+        allow create: if verified() && validMember(id, uid)
+          && (founder(id, uid) || openCommunityJoin(id, uid) || approvedJoin(id, uid));
+        allow update: if verified()
+          && get(memberPath(id, request.auth.uid)).data.role == 'owner'
+          && resource.data.role in ['member', 'admin']
+          && request.resource.data.role in ['member', 'admin']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role']);
+      }
+    }
+
+    match /{parent=**}/members/{uid} {
+      allow list: if verified() && request.query.limit <= 60
+        && resource.data.uid == request.auth.uid;
+    }
+
+    function postPath(id) {
+      return /databases/$(database)/documents/posts/$(id);
+    }
+
+    function likesPath(id, uid) {
+      return /databases/$(database)/documents/posts/$(id)/likes/$(uid);
+    }
+
+    function canReadPost(id) {
+      return verified() && isMember(get(postPath(id)).data.communityId);
+    }
+
+    function validPost(id) {
+      let data = request.resource.data;
+      return schema(data, ['communityId', 'authorId', 'author', 'category', 'text', 'likes', 'imagePath', 'createdAt'])
+        && id.matches('[A-Za-z0-9]{20}') && isMember(data.communityId)
+        && data.authorId == request.auth.uid
+        && data.author == get(profilePath(request.auth.uid)).data.displayName
+        && data.category in ['update', 'question', 'recommendation', 'announcement']
+        && data.text is string && data.text.size() <= 2000
+        && (data.text.size() > 0 || data.imagePath != null)
+        && (data.imagePath == null || (data.imagePath is string && data.imagePath.matches(
+          'post-images/' + data.communityId + '/' + id + '/' + request.auth.uid + '_[0-9a-f-]{36}[.]jpg'
+        )))
+        && data.likes == 0 && data.createdAt == request.time;
+    }
+
+    function validLikeChange(id) {
+      let path = likesPath(id, request.auth.uid);
+      let before = resource.data;
+      let after = request.resource.data;
+      return isMember(before.communityId)
+        && after.diff(before).affectedKeys().hasOnly(['likes'])
+        && after.likes is int && after.likes >= 0
+        && ((after.likes == before.likes + 1 && !exists(path) && existsAfter(path))
+          || (after.likes == before.likes - 1 && exists(path) && !existsAfter(path)));
+    }
+
+    function validComment(id) {
+      let data = request.resource.data;
+      return canReadPost(id) && schema(data, ['authorId', 'author', 'text', 'parentId', 'createdAt'])
+        && data.authorId == request.auth.uid
+        && data.author == get(profilePath(request.auth.uid)).data.displayName
+        && data.text is string && data.text.size() > 0 && data.text.size() <= 600
+        && (data.parentId == null || (data.parentId is string
+          && data.parentId.matches('[A-Za-z0-9]{20}')
+          && get(/databases/$(database)/documents/posts/$(id)/comments/$(data.parentId)).data.parentId == null))
+        && data.createdAt == request.time;
+    }
+
+    match /posts/{id} {
+      allow get: if verified() && isMember(resource.data.communityId);
+      allow list: if verified() && request.query.limit <= 100 && isMember(resource.data.communityId);
+      allow create: if verified() && validPost(id);
+      allow update: if verified() && validLikeChange(id);
+      allow delete: if verified() && isMember(resource.data.communityId)
+        && (resource.data.authorId == request.auth.uid || canReview(resource.data.communityId));
+
+      match /likes/{uid} {
+        allow get: if verifiedOwner(uid) && canReadPost(id);
+        allow create: if verifiedOwner(uid) && canReadPost(id)
+          && schema(request.resource.data, ['createdAt'])
+          && request.resource.data.createdAt == request.time
+          && getAfter(postPath(id)).data.likes == get(postPath(id)).data.likes + 1;
+        allow delete: if verifiedOwner(uid) && canReadPost(id)
+          && getAfter(postPath(id)).data.likes == get(postPath(id)).data.likes - 1;
+      }
+
+      match /comments/{commentId} {
+        allow get: if canReadPost(id);
+        allow list: if canReadPost(id) && request.query.limit <= 40;
+        allow create: if validComment(id);
+      }
+    }
+
+    match /reports/{reportId} {
+      allow get: if verified() && (
+        (resource != null && resource.data.reporterId == request.auth.uid)
+        || (resource == null && request.auth.uid.matches('[A-Za-z0-9]+')
+          && reportId.matches('((post|item)_[A-Za-z0-9]{20}|chat_[A-Za-z0-9]+_[A-Za-z0-9]+)_' + request.auth.uid))
+      );
+      allow create: if verified()
+        && schema(request.resource.data, ['targetType', 'targetId', 'reporterId', 'reason', 'status', 'createdAt'])
+        && request.resource.data.targetId is string
+        && request.resource.data.targetId.matches('([A-Za-z0-9]{20}|[A-Za-z0-9]+_[A-Za-z0-9]+)')
+        && reportId == request.resource.data.targetType + '_' + request.resource.data.targetId + '_' + request.auth.uid
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && (
+          (request.resource.data.targetType == 'post'
+            && request.resource.data.reason in ['spam', 'harassment', 'unsafe', 'other']
+            && canReadPost(request.resource.data.targetId)
+            && get(postPath(request.resource.data.targetId)).data.authorId != request.auth.uid)
+          || (request.resource.data.targetType == 'item'
+            && request.resource.data.reason in ['damaged', 'overdue', 'other']
+            && isMember(get(resourcePath('items', request.resource.data.targetId)).data.communityId))
+          || (request.resource.data.targetType == 'chat'
+            && request.resource.data.reason in ['spam', 'harassment', 'unsafe', 'other']
+            && canOpenChat(request.resource.data.targetId))
+        );
+    }
+
+    function isResource(kind) {
+      return kind in ['help_requests', 'items', 'service_providers', 'lost_found'];
+    }
+
+    function resourcePath(kind, id) {
+      return /databases/$(database)/documents/$(kind)/$(id);
+    }
+
+    function responsePath(kind, id, uid) {
+      return kind == 'help_requests'
+        ? /databases/$(database)/documents/help_requests/$(id)/offers/$(uid)
+        : /databases/$(database)/documents/item_borrow_requests/$(id + '_' + uid);
+    }
+
+    function writableResource(kind, id) {
+      let parent = get(resourcePath(kind, id)).data;
+      return isMember(parent.communityId) && parent.authorId == request.auth.uid;
+    }
+
+    function resourceCategory(kind, category) {
+      return (kind == 'help_requests' && category in ['Errands', 'Home', 'Transport', 'Other'])
+        || (kind == 'items' && category in ['Tools', 'Garden', 'Kitchen', 'Other'])
+        || (kind == 'service_providers' && category in ['Plumber', 'Electrician', 'Tutor', 'Mechanic', 'Cleaner'])
+        || (kind == 'lost_found' && category in ['Lost', 'Found']);
+    }
+
+    function validResource(kind, id) {
+      let data = request.resource.data;
+      return schema(data, ['communityId', 'authorId', 'author', 'title', 'searchTitle', 'description',
+        'category', 'status', 'activeUid', 'due', 'photoPath', 'createdAt'])
+        && id.matches('[A-Za-z0-9]{20}') && isMember(data.communityId)
+        && data.authorId == request.auth.uid
+        && data.author == get(profilePath(request.auth.uid)).data.displayName
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 90
+        && data.searchTitle is string && data.searchTitle.size() >= 3 && data.searchTitle.size() <= 180
+        && data.description is string && data.description.size() >= 8 && data.description.size() <= 1500
+        && resourceCategory(kind, data.category)
+        && data.status == 'open' && data.activeUid == null && data.due == null
+        && (data.photoPath == null || (data.photoPath is string && data.photoPath.matches(
+          'community-media/' + data.communityId + '/' + kind + '/' + id + '/' + request.auth.uid + '_[0-9a-f-]{36}[.]jpg'
+        )))
+        && data.createdAt == request.time;
+    }
+
+    function validDue(kind, due) {
+      return kind == 'items'
+        ? due is timestamp && due > request.time && due < request.time + duration.value(181, 'd')
+        : due == null;
+    }
+
+    function resourceAccept(kind, id, before, after) {
+      return kind in ['help_requests', 'items'] && before.status == 'open'
+        && after.status == 'matched' && after.activeUid is string && after.activeUid != before.authorId
+        && validDue(kind, after.due)
+        && get(responsePath(kind, id, after.activeUid)).data.status == 'pending'
+        && getAfter(responsePath(kind, id, after.activeUid)).data.status == 'accepted'
+        && getAfter(responsePath(kind, id, after.activeUid)).data.due == after.due;
+    }
+
+    function resourceRelease(kind, id, before, after) {
+      return after.activeUid == null && after.due == null
+        && ((before.status == 'open' && after.status == 'closed')
+          || (before.status == 'matched' && before.activeUid is string
+            && ((kind == 'items' && after.status == 'open')
+              || (kind == 'help_requests' && after.status == 'closed'))
+            && getAfter(responsePath(kind, id, before.activeUid)).data.status == 'completed'));
+    }
+
+    function resourceReschedule(kind, id, before, after) {
+      return kind == 'items' && before.status == 'matched'
+        && after.status == 'matched' && before.activeUid == after.activeUid
+        && validDue(kind, after.due)
+        && getAfter(responsePath(kind, id, before.activeUid)).data.status == 'accepted'
+        && getAfter(responsePath(kind, id, before.activeUid)).data.due == after.due;
+    }
+
+    function resourceUpdate(kind, id) {
+      let old = resource.data;
+      let next = request.resource.data;
+      return verifiedOwner(old.authorId) && isMember(old.communityId)
+        && next.diff(old).affectedKeys().hasOnly(['status', 'activeUid', 'due'])
+        && (resourceAccept(kind, id, old, next) || resourceRelease(kind, id, old, next)
+          || resourceReschedule(kind, id, old, next));
+    }
+
+    function validResponse(kind, id, uid) {
+      let parent = get(resourcePath(kind, id)).data;
+      let data = request.resource.data;
+      return verifiedOwner(uid) && isMember(parent.communityId)
+        && parent.status == 'open' && parent.authorId != uid
+        && schema(data, ['listingId', 'ownerId', 'uid', 'name', 'note', 'status', 'due', 'createdAt'])
+        && data.listingId == id && data.ownerId == parent.authorId && data.uid == uid
+        && data.name == get(profilePath(uid)).data.displayName
+        && data.note is string && data.note.size() >= 2 && data.note.size() <= 400
+        && data.status == 'pending' && validDue(kind, data.due) && data.createdAt == request.time;
+    }
+
+    function reviewResponse(kind, id) {
+      let before = resource.data;
+      let next = request.resource.data;
+      let parent = get(resourcePath(kind, id)).data;
+      let after = getAfter(resourcePath(kind, id)).data;
+      return verifiedOwner(parent.authorId) && isMember(parent.communityId)
+        && next.diff(before).affectedKeys().hasOnly(['status', 'due'])
+        && (
+          (before.status == 'pending' && next.due == before.due
+            && (next.status == 'declined' || (next.status == 'accepted'
+              && parent.status == 'open' && after.status == 'matched' && after.activeUid == before.uid)))
+          || (before.status == 'accepted' && parent.status == 'matched' && parent.activeUid == before.uid
+            && ((next.status == 'completed' && next.due == before.due
+              && after.status == (kind == 'items' ? 'open' : 'closed') && after.activeUid == null)
+              || (kind == 'items' && next.status == 'accepted' && validDue(kind, next.due)
+                && after.status == 'matched' && after.activeUid == before.uid && after.due == next.due)))
+        );
+    }
+
+    match /{kind}/{id} {
+      allow get: if isResource(kind) && isMember(resource.data.communityId);
+      allow list: if isResource(kind) && request.query.limit <= 50 && isMember(resource.data.communityId);
+      allow create: if isResource(kind) && verified() && validResource(kind, id);
+      allow update: if isResource(kind) && resourceUpdate(kind, id);
+    }
+
+    match /help_requests/{id}/offers/{uid} {
+      allow get: if writableResource('help_requests', id)
+        || (verifiedOwner(uid) && isMember(get(resourcePath('help_requests', id)).data.communityId));
+      allow list: if request.query.limit <= 40 && writableResource('help_requests', id);
+      allow create: if validResponse('help_requests', id, uid);
+      allow update: if reviewResponse('help_requests', id)
+        || (resource.data.status == 'declined' && validResponse('help_requests', id, uid));
+    }
+
+    match /item_borrow_requests/{id} {
+      allow get: if verified() && (
+        (resource != null && (verifiedOwner(resource.data.uid) || writableResource('items', resource.data.listingId)))
+        || (resource == null && request.auth.uid.matches('[A-Za-z0-9]+')
+          && id.matches('[A-Za-z0-9]{20}_' + request.auth.uid))
+      );
+      allow list: if verified() && request.query.limit <= 40 && writableResource('items', resource.data.listingId);
+      allow create: if verified() && request.resource.data.listingId is string
+        && request.resource.data.listingId.matches('[A-Za-z0-9]{20}')
+        && id == request.resource.data.listingId + '_' + request.auth.uid
+        && validResponse('items', request.resource.data.listingId, request.auth.uid);
+      allow update: if verified() && (
+        reviewResponse('items', resource.data.listingId)
+        || (resource.data.status in ['declined', 'completed']
+          && validResponse('items', resource.data.listingId, resource.data.uid))
+      );
+    }
+
+    match /service_providers/{id}/reviews/{uid} {
+      allow get: if isMember(get(resourcePath('service_providers', id)).data.communityId);
+      allow list: if request.query.limit <= 50 && isMember(get(resourcePath('service_providers', id)).data.communityId);
+      allow create, update: if verifiedOwner(uid)
+        && isMember(get(resourcePath('service_providers', id)).data.communityId)
+        && get(resourcePath('service_providers', id)).data.authorId != uid
+        && schema(request.resource.data, ['name', 'text', 'rating', 'updatedAt'])
+        && request.resource.data.name == get(profilePath(uid)).data.displayName
+        && request.resource.data.text is string && request.resource.data.text.size() <= 500
+        && request.resource.data.rating is int && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5 && request.resource.data.updatedAt == request.time;
+    }
+
+
+    function conversationPath(id) {
+      return /databases/$(database)/documents/chats/$(id);
+    }
+
+    function messagePath(id, message) {
+      return /databases/$(database)/documents/chats/$(id)/messages/$(message);
+    }
+
+    function participant(data) {
+      return verified() && request.auth.uid in data.participants;
+    }
+
+    function canOpenChat(id) {
+      return participant(get(conversationPath(id)).data);
+    }
+
+    function peer(data) {
+      return data.participants[0] == request.auth.uid ? data.participants[1] : data.participants[0];
+    }
+
+    function noBlock(first, second) {
+      return !exists(/databases/$(database)/documents/users/$(first)/blocked/$(second))
+        && !exists(/databases/$(database)/documents/users/$(second)/blocked/$(first));
+    }
+
+    function acceptsNewChats(uid) {
+      let preferences = /databases/$(database)/documents/users/$(uid)/settings/privacy;
+      return !exists(preferences) || get(preferences).data.allowNewChats == true;
+    }
+
+    function validConversation(id) {
+      let data = request.resource.data;
+      let first = data.participants[0];
+      let second = data.participants[1];
+      return schema(data, ['communityId', 'participants', 'names', 'unread', 'readAt', 'preview',
+        'lastMessageId', 'lastSender', 'updatedAt'])
+        && data.participants is list && data.participants.size() == 2
+        && first is string && first.matches('[A-Za-z0-9]+')
+        && second is string && second.matches('[A-Za-z0-9]+')
+        && first < second && id == first + '_' + second
+        && participant(data) && noBlock(first, second) && acceptsNewChats(peer(data))
+        && isMember(data.communityId) && exists(memberPath(data.communityId, peer(data)))
+        && schema(data.names, data.participants) && schema(data.unread, data.participants)
+        && schema(data.readAt, data.participants)
+        && data.names[first] == get(memberPath(data.communityId, first)).data.displayName
+        && data.names[second] == get(memberPath(data.communityId, second)).data.displayName
+        && data.unread[first] == 0 && data.unread[second] == 0
+        && data.readAt[first] == null && data.readAt[second] == null
+        && data.preview == '' && data.lastMessageId == null && data.lastSender == null
+        && data.updatedAt == request.time;
+    }
+
+    function chatSent(id) {
+      let old = resource.data;
+      let next = request.resource.data;
+      let recipient = peer(old);
+      let message = getAfter(messagePath(id, next.lastMessageId)).data;
+      return participant(old) && noBlock(request.auth.uid, recipient)
+        && next.diff(old).affectedKeys().hasOnly(['unread', 'preview', 'lastMessageId', 'lastSender', 'updatedAt'])
+        && schema(next.unread, old.participants)
+        && next.unread[request.auth.uid] == old.unread[request.auth.uid]
+        && next.unread[recipient] is int && next.unread[recipient] == old.unread[recipient] + 1
+        && next.lastMessageId is string && !exists(messagePath(id, next.lastMessageId))
+        && next.lastSender == request.auth.uid && next.updatedAt == request.time
+        && next.preview == (message.text.size() == 0 ? 'Photo' : message.text)
+        && message.senderId == request.auth.uid && message.createdAt == request.time;
+    }
+
+    function chatRead() {
+      let old = resource.data;
+      let next = request.resource.data;
+      return participant(old) && old.unread[request.auth.uid] > 0
+        && next.diff(old).affectedKeys().hasOnly(['unread', 'readAt'])
+        && schema(next.unread, old.participants) && schema(next.readAt, old.participants)
+        && next.unread.diff(old.unread).affectedKeys().hasOnly([request.auth.uid])
+        && next.readAt.diff(old.readAt).affectedKeys().hasOnly([request.auth.uid])
+        && next.unread[request.auth.uid] == 0 && next.readAt[request.auth.uid] == request.time;
+    }
+
+    function validMessage(id, messageId) {
+      let chat = get(conversationPath(id)).data;
+      let after = getAfter(conversationPath(id)).data;
+      let data = request.resource.data;
+      return participant(chat) && noBlock(request.auth.uid, peer(chat))
+        && messageId.matches('[A-Za-z0-9]{20}')
+        && schema(data, ['senderId', 'text', 'imagePath', 'createdAt'])
+        && data.senderId == request.auth.uid && data.createdAt == request.time
+        && data.text is string && data.text.size() <= 2000
+        && (data.text.size() > 0 || data.imagePath != null)
+        && (data.imagePath == null || (data.imagePath is string && data.imagePath.matches(
+          'chat-images/' + id + '/' + messageId + '/' + request.auth.uid + '_[0-9a-f-]{36}[.]jpg'
+        )))
+        && after.updatedAt == request.time && after.lastMessageId == messageId;
+    }
+
+    match /chats/{id} {
+      allow get: if verified() && (
+        (resource != null && participant(resource.data))
+        || (resource == null && request.auth.uid.matches('[A-Za-z0-9]+')
+          && id.matches('(' + request.auth.uid + '_[A-Za-z0-9]+|[A-Za-z0-9]+_' + request.auth.uid + ')'))
+      );
+      allow list: if request.query.limit <= 50 && participant(resource.data);
+      allow create: if verified() && validConversation(id);
+      allow update: if verified() && (chatRead() || chatSent(id));
+
+      match /messages/{messageId} {
+        allow get: if canOpenChat(id);
+        allow list: if request.query.limit <= 100 && canOpenChat(id);
+        allow create: if verified() && validMessage(id, messageId);
+      }
+    }
+
+    match /users/{uid}/blocked/{other} {
+      allow get: if verifiedOwner(uid);
+      allow list: if verifiedOwner(uid) && request.query.limit <= 100;
+      allow create, update: if verifiedOwner(uid) && uid != other && other.matches('[A-Za-z0-9]+')
+        && schema(request.resource.data, ['name', 'createdAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 50
+        && request.resource.data.createdAt == request.time;
+      allow delete: if verifiedOwner(uid);
+    }
+
+    match /users/{uid}/settings/privacy {
+      allow get: if verifiedOwner(uid);
+      allow create, update: if verifiedOwner(uid)
+        && schema(request.resource.data, ['allowNewChats', 'updatedAt'])
+        && request.resource.data.allowNewChats is bool
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    match /users/{uid}/devices/{device} {
+      allow get, delete: if verifiedOwner(uid);
+      allow create, update: if verifiedOwner(uid) && device.matches('[0-9a-f-]{36}')
+        && schema(request.resource.data, ['installationId', 'updatedAt'])
+        && request.resource.data.installationId is string
+        && request.resource.data.installationId.matches('[A-Za-z0-9_-]{17,64}')
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    match /notifications/{id} {
+      allow get: if verifiedOwner(resource.data.recipientId);
+      allow list: if verifiedOwner(resource.data.recipientId) && request.query.limit <= 60;
+      allow update: if verifiedOwner(resource.data.recipientId) && resource.data.readAt == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+        && request.resource.data.readAt == request.time;
+    }
+
+
+    match /community_membership_requests/{requestId} {
+      allow get: if verified() && (
+        (resource != null && (resource.data.uid == request.auth.uid || canReview(resource.data.communityId)))
+        || (resource == null && request.auth.uid.matches('[A-Za-z0-9]+')
+          && requestId.matches('[A-Za-z0-9]{20}_' + request.auth.uid))
+      );
+      allow list: if verified() && request.query.limit <= 50
+        && canReview(resource.data.communityId);
+      allow create: if verified() && validMembershipRequest(requestId);
+      allow update: if verified() && reviewedRequest();
+    }
+  }
+}

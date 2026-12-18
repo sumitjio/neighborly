@@ -1,0 +1,41 @@
+name: neighborly
+description: A neighborhood community and mutual aid app.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.9
+  cloud_firestore: ^7.2.0
+  firebase_app_check: ^0.5.2
+  firebase_auth: ^7.1.0
+  firebase_core: ^5.2.0
+  firebase_crashlytics: ^6.1.0
+  firebase_storage: ^14.1.0
+  flutter_riverpod: ^3.5.0
+  freezed_annotation: ^3.1.0
+  go_router: ^18.1.5
+  google_sign_in: ^7.2.0
+  image: ^4.13.1
+  image_picker: ^1.2.4
+  json_annotation: ^4.12.0
+  shared_preferences: ^2.5.6
+  uuid: ^4.6.0
+  firebase_messaging: ^17.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  build_runner: ^2.17.1
+  flutter_lints: ^6.0.0
+  freezed: ^4.0.3
+  json_serializable: ^6.15.2
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/neighbors.webp

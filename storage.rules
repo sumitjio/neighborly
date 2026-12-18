@@ -1,0 +1,70 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function activeAccount() {
+      return request.auth != null && request.auth.token.email_verified == true
+        && !firestore.exists(/databases/(default)/documents/account_restrictions/$(request.auth.uid));
+    }
+    match /post-images/{community}/{post}/{filename} {
+      function member() {
+        return request.auth != null && request.auth.token.email_verified == true
+          && firestore.exists(/databases/(default)/documents/communities/$(community)/members/$(request.auth.uid));
+      }
+
+      allow get: if member() && firestore.get(/databases/(default)/documents/posts/$(post)).data.imagePath
+        == 'post-images/' + community + '/' + post + '/' + filename;
+      allow create: if activeAccount() && member() && resource == null
+        && community.matches('[A-Za-z0-9]{20}') && post.matches('[A-Za-z0-9]{20}')
+        && filename.matches(request.auth.uid + '_[0-9a-f-]{36}[.]jpg')
+        && request.resource.contentType == 'image/jpeg'
+        && request.resource.size > 0 && request.resource.size <= 2097152;
+    }
+
+    match /community-media/{community}/{kind}/{listing}/{filename} {
+      function resourceKind() {
+        return kind in ['help_requests', 'items', 'service_providers', 'lost_found'];
+      }
+
+      function member() {
+        return request.auth != null && request.auth.token.email_verified == true
+          && firestore.exists(/databases/(default)/documents/communities/$(community)/members/$(request.auth.uid));
+      }
+
+      allow get: if resourceKind() && member()
+        && firestore.get(/databases/(default)/documents/$(kind)/$(listing)).data.photoPath
+          == 'community-media/' + community + '/' + kind + '/' + listing + '/' + filename;
+      allow create: if activeAccount() && resourceKind() && member() && resource == null
+        && community.matches('[A-Za-z0-9]{20}') && listing.matches('[A-Za-z0-9]{20}')
+        && filename.matches(request.auth.uid + '_[0-9a-f-]{36}[.]jpg')
+        && request.resource.contentType == 'image/jpeg'
+        && request.resource.size > 0 && request.resource.size <= 2097152;
+    }
+
+
+    match /chat-images/{chat}/{message}/{filename} {
+      function participant() {
+        return request.auth != null && request.auth.token.email_verified == true
+          && request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chat)).data.participants;
+      }
+
+      allow get: if participant()
+        && firestore.get(/databases/(default)/documents/chats/$(chat)/messages/$(message)).data.imagePath
+          == 'chat-images/' + chat + '/' + message + '/' + filename;
+      allow create: if activeAccount() && participant() && resource == null && message.matches('[A-Za-z0-9]{20}')
+        && filename.matches(request.auth.uid + '_[0-9a-f-]{36}[.]jpg')
+        && request.resource.contentType == 'image/jpeg'
+        && request.resource.size > 0 && request.resource.size <= 2097152;
+    }
+
+
+    match /avatars/{uid}/{filename} {
+      function verifiedOwner() {
+        return activeAccount() && request.auth.uid == uid;
+      }
+      allow get: if verifiedOwner();
+      allow create: if verifiedOwner() && resource == null && filename.matches('[0-9a-f-]{36}[.]jpg')
+        && request.resource.contentType == 'image/jpeg'
+        && request.resource.size > 0 && request.resource.size <= 1048576;
+    }
+  }
+}
