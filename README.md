@@ -2,7 +2,7 @@
 
 **A full-stack Flutter community platform that helps neighbors connect, share resources and look out for one another.**
 
-![Flutter](https://img.shields.io/badge/Flutter-3.47.8-02569B) ![Firebase](https://img.shields.io/badge/Backend-Firebase-FFCA28) ![TypeScript](https://img.shields.io/badge/Functions-TypeScript-3178C6) [![Verify Neighborly](https://github.com/sumitjio/bitly_clone/actions/workflows/verify.yml/badge.svg)](https://github.com/sumitjio/bitly_clone/actions/workflows/verify.yml)
+![Flutter](https://img.shields.io/badge/Flutter-3.47.8-02569B) ![Firebase](https://img.shields.io/badge/Backend-Firebase-FFCA28) ![TypeScript](https://img.shields.io/badge/Functions-TypeScript-3178C6) [![Verify Neighborly](https://github.com/sumitjio/neighborly/actions/workflows/verify.yml/badge.svg)](https://github.com/sumitjio/neighborly/actions/workflows/verify.yml)
 
 Neighborly includes a responsive Flutter app for Android, iOS and web as well as a separate [Flutter web administration dashboard](admin/README.md). A reproducible, seeded Firebase Emulator Suite demo lets reviewers explore the app without a cloud project or billing account.
 
